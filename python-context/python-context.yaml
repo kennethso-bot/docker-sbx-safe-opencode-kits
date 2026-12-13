@@ -1,0 +1,187 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+kind: mixin
+displayName: uv (Python package manager)
+author: "Kenneth So"
+description: >-
+  Adds Astral's uv (and uvx) to any agent sandbox as a portable overlay. uv is
+  an extremely fast Python package and project manager. It ships the static
+  musl binaries in /usr/local/bin, pre-installs each workspace project's
+  locked dependencies at create from the uv.lock pinned on origin/main (or
+  origin/master), confines the package install domains to that install phase
+  only (granting the running agent no egress of its own), and runs
+  `uv --version` on startup as a health check.
+sourceUrl: https://github.com/astral-sh/uv
+licenses: [Apache-2.0, MIT]
+
+capabilities:
+  # Phase-scoped egress. Package-INSTALL domains are granted to the install
+  # phase ONLY: they are open while the lifecycle `install` hooks run (the
+  # uv.lock sync below) and closed before the workload's entrypoint starts, so
+  # the running agent can never resolve or download a package. uv itself is
+  # baked in at image build time (see the dockerfile), so the uv release hosts
+  # (astral.sh, its GitHub assets) belong to neither phase — they are reached
+  # by `docker buildx build`, not by the sandbox.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      # Open only while the composition's install hooks run.
+      install:
+        allow:
+          # PyPI: the Simple/JSON index uv resolves against.
+          - pypi.org
+          # The PyPI CDN that serves the actual wheels and sdists.
+          - files.pythonhosted.org
+          # `git fetch origin` for the trusted uv.lock, and `uv python install`
+          # / auto-provisioning downloads standalone Python builds from the
+          # astral-sh/python-build-standalone GitHub release, which redirects
+          # to the GitHub asset CDN.
+          - github.com
+          - objects.githubusercontent.com
+      # No `runtime` block AT ALL: an absent phase grants nothing, which is
+      # exactly the point — this kit gives the running agent no egress of its
+      # own. Installs happened once at create from the pinned origin lock.
+      # Anything the agent needs at runtime (git remotes, an API under test)
+      # belongs to the workload kit or to the user's own policy, not here.
+
+  # `uv --version` on startup as a health check, plus an install-phase hook
+  # that pre-seeds each project's dependencies. The hook environment is
+  # deny-by-default, so every variable uv (and any child fetch) may read is
+  # declared: HOME/PATH to find the binaries and uv's XDG cache/config, the
+  # proxy variables so outbound resolution goes through the sandbox proxy, and
+  # the CA variables so it trusts the proxy's certificate. WORKSPACE_DIR is a
+  # runtime input (unset when no workspace is assigned), which the script
+  # tolerates.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      # Runs ONCE per sandbox at create, before the entrypoint, while the
+      # network policy's `install` phase is open. For every `uv.lock` under
+      # $WORKSPACE_DIR it installs dependencies from the lock as it exists on
+      # origin/main (falling back to origin/master) — NEVER from a possibly
+      # tampered local lock — and then `uv sync --frozen` from that pinned
+      # content. Every failure mode (no workspace, no lock, not a git repo,
+      # no origin, fetch failure, sync failure) is a logged skip, never an
+      # error: sandbox creation must not depend on the sync succeeding.
+      install:
+        - command: |
+            set -u
+            WS="${WORKSPACE_DIR:-}"
+            if [ -z "$WS" ] || [ ! -d "$WS" ]; then
+              echo "[uv kit] WORKSPACE_DIR unset or not a directory; skipping uv.lock install"
+              exit 0
+            fi
+            if ! command -v git >/dev/null 2>&1 || ! command -v uv >/dev/null 2>&1; then
+              echo "[uv kit] git and/or uv not available; skipping uv.lock install"
+              exit 0
+            fi
+            # Bound each network operation so a hung fetch can never wedge
+            # sandbox creation. Degrade to unbounded if `timeout` is absent.
+            if command -v timeout >/dev/null 2>&1; then TMO="timeout 600"; else TMO=""; fi
+            TMP="$(mktemp -d)" || exit 0
+            trap 'rm -rf "$TMP"' EXIT
+            LIST="$TMP/locks"
+            find "$WS" -mindepth 1 -type f -name uv.lock \
+                 -not -path '*/.git/*' -not -path '*/.venv/*' -not -path '*/node_modules/*' \
+                 > "$LIST" 2>/dev/null || true
+            if [ ! -s "$LIST" ]; then
+              echo "[uv kit] no uv.lock found under $WS; nothing to install"
+              exit 0
+            fi
+            OK=0
+            SKIP=0
+            while IFS= read -r LOCK; do
+              DIR="$(dirname "$LOCK")"
+              if ! git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                echo "[uv kit] $DIR: uv.lock outside a git repo; skipping"
+                SKIP=$((SKIP+1))
+                continue
+              fi
+              if ! git -C "$DIR" remote get-url origin >/dev/null 2>&1; then
+                echo "[uv kit] $DIR: no origin remote; skipping"
+                SKIP=$((SKIP+1))
+                continue
+              fi
+              # Fetch the trusted branch tip and read uv.lock from it. The
+              # forced refspec updates refs/remotes/origin/<B> even in clones
+              # without a standard fetch refspec; GIT_TERMINAL_PROMPT=0 keeps
+              # a private/auth-walled origin from blocking on a credential
+              # prompt (the fetch just fails, and we skip).
+              BASE=""
+              for B in main master; do
+                GIT_TERMINAL_PROMPT=0 $TMO git -C "$DIR" fetch --quiet --no-tags \
+                  origin "+refs/heads/$B:refs/remotes/origin/$B" 2>/dev/null || continue
+                # "./uv.lock" resolves RELATIVE TO $DIR inside the repo, so a
+                # nested project in a monorepo reads its own lock at that ref,
+                # not the repo-root one. ($WORKSPACE_DIR itself being the repo
+                # root is the depth-1 case and works identically.)
+                if git -C "$DIR" show "refs/remotes/origin/$B:./uv.lock" > "$TMP/uv.lock" 2>/dev/null; then
+                  BASE="$B"
+                  break
+                fi
+              done
+              if [ -z "$BASE" ]; then
+                echo "[uv kit] $DIR: no uv.lock reachable on origin/main or origin/master; skipping"
+                SKIP=$((SKIP+1))
+                continue
+              fi
+              # Put the pinned lock in place, then sync STRICTLY from it
+              # (--frozen: uv installs exactly what the lock says and never
+              # rewrites or re-resolves it). The working copy is replaced so
+              # the on-disk lock matches the installed environment and a
+              # runtime `uv run` sees a consistent, complete project.
+              if ! cp "$TMP/uv.lock" "$DIR/uv.lock"; then
+                echo "[uv kit] $DIR: could not stage the origin uv.lock; skipping"
+                SKIP=$((SKIP+1))
+                continue
+              fi
+              if $TMO uv sync --frozen --project "$DIR" > "$TMP/sync.log" 2>&1; then
+                echo "[uv kit] $DIR: dependencies synced from uv.lock on origin/$BASE"
+                OK=$((OK+1))
+              else
+                echo "[uv kit] $DIR: uv sync from origin/$BASE failed; skipping"
+                tail -n 5 "$TMP/sync.log" 2>/dev/null
+                SKIP=$((SKIP+1))
+              fi
+            done < "$LIST"
+            echo "[uv kit] uv.lock install complete: $OK synced, $SKIP skipped"
+            exit 0
+          # Run as the agent user: the .venv, uv cache and .git objects the
+          # hook writes must belong to whoever will use them at runtime.
+          user: agent
+          env:
+            - WORKSPACE_DIR
+            - HOME
+            - PATH
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - SSL_CERT_FILE
+            - SSL_CERT_DIR
+            - CURL_CA_BUNDLE
+          description: Install each workspace project's dependencies from the uv.lock pinned on origin/main (or origin/master)
+      startup:
+        - command: |
+            echo "[uv kit] uv version:"
+            uv --version
+          user: agent
+          env:
+            - HOME
+            - PATH
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - SSL_CERT_FILE
+            - SSL_CERT_DIR
+            - CURL_CA_BUNDLE
+          description: Report uv version as a startup health check
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./uv-context.md

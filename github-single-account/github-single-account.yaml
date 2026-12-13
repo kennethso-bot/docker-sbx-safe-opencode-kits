@@ -1,0 +1,93 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: GitHub — one account only
+description: >-
+  Default-deny egress narrowed to a single GitHub account's repositories:
+  git over HTTPS, the REST API, and raw reads under that owner's namespace.
+  The GraphQL API is denied outright: it names the user and repository in
+  the POST payload, which no path bound can filter. Also comes with agent
+  context that describe GitHub development workflows under such restrictions
+kind: mixin
+provides: ["github-account-only@1.0.0"]
+
+args:
+  githubUser:
+    required: true
+    # GitHub logins: alphanumeric start/end, single hyphens inside, ≤39
+    # chars. Deliberately excludes "/", ":", and "*", so the value cannot
+    # escape its path prefix or turn a bounded entry into a wildcard.
+    pattern: '^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$'
+    description: GitHub account whose repositories the sandbox may reach
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@2
+    config:
+      runtime:
+        allow:
+          # Git over HTTPS (smart protocol): info/refs, git-upload-pack
+          # (clone/fetch), git-receive-pack (push) all live under the
+          # owner's namespace. Bounding github.com also refuses SSH to it
+          # — a host granted only by bounded entries takes no non-HTTP
+          # traffic.
+          - hosts: [github.com]
+            methods: [GET, HEAD, POST]
+            paths:
+              - /${{ kit.args.githubUser }}/**
+          # REST API scoped to the account's repos, plus the account and
+          # throttle endpoints CLI/git tooling needs. Everything else on
+          # api.github.com — other owners' /repos, /gists, /search — is
+          # refused by default.
+          - hosts: [api.github.com]
+            methods: [GET, HEAD, POST, PATCH, PUT]
+            paths:
+              - /repos/${{ kit.args.githubUser }}/**
+              - /user
+              - /users/${{ kit.args.githubUser }}/**
+              - /rate_limit
+          # Raw file contents for the account's repositories.
+          - hosts: [raw.githubusercontent.com]
+            methods: [GET, HEAD]
+            paths:
+              - /${{ kit.args.githubUser }}/**
+        deny:
+          # GraphQL selects user/repo inside the request body, not the
+          # path, so it cannot be scoped — refuse it. Deny wins over any
+          # allow, including another Kit granting api.github.com bare.
+          - hosts: [api.github.com]
+            methods: [ANY]
+            paths: [/graphql]
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub access for the account's repositories
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GITHUB_TOKEN
+        proxyManaged: true
+        # Only the three hosts the policy above allows. The Copilot API
+        # hosts from the OpenCode kit (api.githubcopilot.com and its
+        # individual/enterprise/business variants, copilot.github.com) are
+        # model-inference endpoints, not repo access, and carry no inject
+        # rule here because this kit's default-deny policy refuses them.
+        # Every inject domain MUST appear in the runtime allow list — the
+        # bounded entries name these three hosts literally, so the
+        # cross-entry invariant holds, and injection rides only the
+        # requests the bounds already admit.
+        inject:
+          - domain: github.com
+            header: Authorization
+            format: Bearer %s
+          - domain: api.github.com
+            header: Authorization
+            format: Bearer %s
+          - domain: raw.githubusercontent.com
+            header: Authorization
+            format: Bearer %s
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./github-context.md

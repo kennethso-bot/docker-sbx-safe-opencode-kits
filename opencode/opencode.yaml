@@ -1,0 +1,180 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: kennethso168/OpenCode
+description: >-
+  OpenCode coding workload with native ACP, proxy-managed provider credentials, MCP setup,
+  and one create-arg-granted model endpoint.
+licenses: [Apache-2.0]
+kind: workload
+version: "1.2.0"
+provides:
+  - opencode@2.5.1
+providesFrom:
+  bash: /usr/bin/bash
+  curl: /usr/bin/curl
+  wget: /usr/bin/wget
+  git: /usr/bin/git
+  jq: /usr/bin/jq
+  make: /usr/bin/make
+  unzip: /usr/bin/unzip
+  ssh: /usr/bin/ssh
+  gpg: /usr/bin/gpg
+  ripgrep: /usr/bin/rg
+  python: /usr/bin/python3
+  pip: /usr/bin/pip3
+  uv: /usr/bin/uv
+  docker: /usr/bin/docker
+  docker-engine: /usr/bin/dockerd
+  docker-compose: /usr/libexec/docker/cli-plugins/docker-compose
+  docker-buildx: /usr/libexec/docker/cli-plugins/docker-buildx
+  glibc: /usr/bin/ldd
+  openssl: /usr/bin/openssl
+  coreutils: /usr/bin/env
+  flock: /usr/bin/flock
+  grep: /usr/bin/grep
+  sed: /usr/bin/sed
+  awk: /usr/bin/awk
+  ssh-add: /usr/bin/ssh-add
+  ssh-keygen: /usr/bin/ssh-keygen
+  apt-get: /usr/bin/apt-get
+
+# Create-phase arg: with no buildArg it resolves at sandbox create, where
+# the reference below is expanded across the whole descriptor, so the
+# published artifact only bounds the value's shape and the effective
+# policy is what the permission gate judges.
+args:
+  allowedModelEndpoint:
+    # Defaults to localhost, which is a no-op: sandbox-local traffic is
+    # always allowed, so unless the caller names a real model endpoint
+    # this kit grants nothing.
+    default: localhost
+    # One lowercase DNS name with an optional port. Deliberately excludes
+    # "*", "/", spaces, and scheme separators, so a single value can name
+    # exactly one host in the allow list below — never a wildcard zone or
+    # anything that escapes an entry pattern.
+    pattern: '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$'
+    description: Single endpoint (host[:port]) hosting the model the agent calls; localhost (the default) grants nothing new
+
+capabilities:
+  - type: com.docker.sandbox/sbx@1
+
+  # The only egress this kit grants: the model endpoint named at create.
+  # The default, localhost, is a no-op — sandbox-local traffic is always
+  # allowed — so an unnamed create grants nothing beyond the composition.
+  # Allow lists union per phase across composed kits, so under a
+  # default-deny composition (e.g. beside github-single-account) naming a
+  # real endpoint lets OpenCode reach its model without a hand-written
+  # `sbx policy allow network` rule. Runtime-only by design: the install
+  # hook is a local mkdir/chown and needs no egress.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - ${{ kit.args.allowedModelEndpoint }}
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: /etc/opencode
+      mode: "0755"
+  
+  # Persist OpenCode sessions and logs
+  - type: com.docker.sandbox/volume@1
+    config:
+      path: /home/agent/.local/share/opencode
+      mode: "0755"
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: mkdir -p /home/agent/.config/opencode && chown agent:agent /home/agent/.config /home/agent/.config/opencode
+          user: '0'
+          description: Ensure ~/.config/opencode is owned by agent
+        - command: mkdir -p /home/agent/.local/share/opencode && chown agent:agent /home/agent/.local /home/agent/.local/share /home/agent/.local/share/opencode
+          description: Ensure ~/.local/share/opencode is owned by agent
+      startup:
+        - command: |
+            set -e
+            [ -n "$MCP_GATEWAY_URL" ] || exit 0
+            mkdir -p "$HOME/.config/opencode"
+            cfg="$HOME/.config/opencode/opencode.json"
+            # Avoid reusing hosted MCP HTTP connections after sandbox restore.
+            frag=/tmp/sandbox-mcp-gateway.json
+            jq -n --arg url "$MCP_GATEWAY_URL" --arg auth "Bearer $MCP_SENTINEL_TOKEN_NAME" \
+              '{"$schema": "https://opencode.ai/config.json", mcp: {"mcp-gateway": {type: "remote", url: $url, enabled: true, headers: {Authorization: $auth, Connection: "close"}}}}' > "$frag"
+            [ -f "$cfg" ] || echo '{}' > "$cfg"
+            jq -s '.[0] * .[1]' "$cfg" "$frag" > "$cfg.tmp"
+            mv "$cfg.tmp" "$cfg"
+            rm -f "$frag"
+          user: agent
+          env:
+            - MCP_GATEWAY_URL
+            - MCP_SENTINEL_TOKEN_NAME
+          description: Register the sandbox MCP gateway by merging into opencode.json
+        - command: |
+            set -e
+            GUIDE=/etc/opencode/guidance.md
+            # A missing guidance file means leave the agent context file completely untouched.
+            [ -f "$GUIDE" ] || exit 0
+            perl -0777 -i -pe '
+              my $file = "/etc/opencode/guidance.md";
+              local $/;
+              open(my $fh, "<", $file) or die "replace-sbx-guidance: cannot read $file: $!\n";
+              my $body = <$fh> // "";
+              close($fh);
+              # Strip any sbx:guidance markers embedded in the body so the block stays round-trippable.
+              $body =~ s/[ \t]*<!--\s*sbx:guidance\s+(?:start|end)\s*-->[ \t]*\R?//g;
+              $body =~ s/\R+\z//;
+              my $n = s/(<!-- sbx:guidance start -->\h*\R).*?(\h*<!-- sbx:guidance end -->)/$1 . ($body eq "" ? "" : "$body\n") . $2/gse;
+              print STDERR "replace-sbx-guidance: no sbx:guidance markers found in $ARGV\n" unless $n;
+            ' /home/agent/.config/opencode/AGENTS.md
+          user: agent
+          description: Replace the sbx:guidance block in the agent context file with /etc/opencode/guidance.md when that file exists
+  - type: com.docker.sandbox/agent-sessions@1
+    optional: true
+    config:
+      prompt:
+        - run
+        - '{{.Prompt}}'
+  - type: com.docker.sandbox/agent-interactive-sessions@1
+    optional: true
+    config:
+      prompt:
+        - --prompt={{.Prompt}}
+      continue:
+        - --continue
+      resume:
+        - --session
+        - '{{.SessionID}}'
+  - type: com.docker.sandbox/agent-skills@1
+    optional: true
+    config:
+      path: /home/agent/.config/opencode/skills
+      mode: readonly
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config: &agent-context
+      filename: AGENTS.md
+      directory: /home/agent/.config/opencode
+      content: |
+        This sandbox runs OpenCode, a multi-provider coding agent. The sandbox
+        image is created with DHI shell image with bash, git, apt, a Docker
+        engine (compose/buildx) that sbx starts for you, curl, gh, jq,
+        make, and Python 3 with pip and uv. This kit's own network policy
+        grants exactly one host: the allowedModelEndpoint it was created
+        with, the endpoint hosting the model; when unset it defaults to
+        localhost and grants nothing. Everything else is whatever the
+        sandbox policy and composed kits allow.
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: *agent-context
+  - type: com.docker.sandbox/dockerd@1
+    optional: true
+  - type: com.docker.sandbox/acp@1
+    optional: true
+    config:
+      agent: opencode
+      command:
+        - opencode
+        - acp
+  - type: com.docker.sandbox/open-url@1
+    optional: true
