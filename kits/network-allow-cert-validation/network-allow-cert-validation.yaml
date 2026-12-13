@@ -1,0 +1,67 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: Network allow — certificate validation
+description: >-
+  Egress allow-list for TLS certificate validation endpoints:
+  OCSP responders, CRL distribution points, and CA issuer (AIA)
+  hosts for Let's Encrypt/ISRG, DigiCert, Sectigo, ComodoCA/
+  UserTrust, Google Trust Services, Amazon Trust Services,
+  IdenTrust, Microsoft PKI, and GlobalSign. Without these, TLS
+  handshakes that fetch OCSP/CRL fail. The domains of the
+  default-cert-validation rule of the sbx balanced policy,
+  carried verbatim.
+kind: mixin
+provides:
+  - network-allow-cert-validation@1.0.0
+
+capabilities:
+  # Runtime-only by design: these are endpoints the agent reaches in steady
+  # state. The entries are the default-cert-validation resources from the balanced policy,
+  # unchanged — exact hosts and wildcards alike; entries containing "*" are
+  # quoted so YAML reads them as strings. Kit allow lists union per phase
+  # and deny wins over every allow, so this composes with default-deny kits.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Let's Encrypt / ISRG OCSP and CRL
+          - "**.lencr.org:80"
+          - "**.lencr.org:443"
+          # DigiCert OCSP, CRL, and CA issuers
+          - ocsp.digicert.com:80
+          - "crl*.digicert.com:80"
+          - cacerts.digicert.com:80
+          - "*.one.digicert.com:80"
+          - "*.one.au.digicert.com:80"
+          - "*.one.ch.digicert.com:80"
+          - "*.one.nl.digicert.com:80"
+          - "*.one.digicert.co.jp:80"
+          # Sectigo
+          - ocsp.sectigo.com:80
+          - crl.sectigo.com:80
+          - crt.sectigo.com:80
+          # Comodo CA and UserTrust
+          - ocsp.comodoca.com:80
+          - crl.comodoca.com:80
+          - ocsp.usertrust.com:80
+          - crl.usertrust.com:80
+          # Google Trust Services
+          - "**.pki.goog:80"
+          - "**.pki.goog:443"
+          # Amazon Trust Services
+          - "**.amazontrust.com:80"
+          - "**.amazontrust.com:443"
+          # IdenTrust cross-sign OCSP
+          - isrg.trustid.ocsp.identrust.com:80
+          # Microsoft PKI
+          - "**.pki.microsoft.com:80"
+          - "**.pki.microsoft.com:443"
+          # GlobalSign
+          - crl.globalsign.com:80
+          - crl.globalsign.net:80
+          - ocsp.globalsign.com:80
+          - ocsp.globalsign.com:443
+          - ocsp2.globalsign.com:80
+          - ocsp2.globalsign.com:443

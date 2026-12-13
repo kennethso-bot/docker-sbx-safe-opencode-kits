@@ -1,0 +1,48 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: Network allow — OS packages
+description: >-
+  Egress allow-list for Linux distribution package mirrors:
+  Ubuntu (archive/security/ports, HTTP and HTTPS), Debian, Arch
+  Linux, Alpine, CentOS, Fedora, the LLVM apt repository, and
+  packagecloud. The domains of the default-os-packages rule of
+  the sbx balanced policy, carried verbatim.
+kind: mixin
+provides:
+  - network-allow-os-packages@1.0.0
+
+capabilities:
+  # Runtime-only by design: these are endpoints the agent reaches in steady
+  # state. The entries are the default-os-packages resources from the balanced policy,
+  # unchanged — exact hosts and wildcards alike; entries containing "*" are
+  # quoted so YAML reads them as strings. Kit allow lists union per phase
+  # and deny wins over every allow, so this composes with default-deny kits.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Ubuntu apt mirrors (443 and 80 pairs)
+          - archive.ubuntu.com:443
+          - archive.ubuntu.com:80
+          - security.ubuntu.com:443
+          - security.ubuntu.com:80
+          - ports.ubuntu.com:443
+          - ports.ubuntu.com:80
+          - ubuntu.com:443
+          # Debian
+          - debian.org:443
+          - "**.debian.org:443"
+          # Arch Linux
+          - archlinux.org:443
+          # Alpine (apk)
+          - alpinelinux.org:443
+          - cdn.alpinelinux.org:443
+          - dl-cdn.alpinelinux.org:443
+          # CentOS and Fedora
+          - centos.org:443
+          - fedoraproject.org:443
+          # LLVM apt repository and packagecloud
+          - apt.llvm.org:443
+          - packagecloud.io:443
