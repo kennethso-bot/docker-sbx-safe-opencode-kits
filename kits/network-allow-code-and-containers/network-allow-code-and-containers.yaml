@@ -1,0 +1,69 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: Network allow — code and containers
+description: >-
+  Egress allow-list for git forges (GitHub, GitLab, Bitbucket,
+  SourceForge, Launchpad), Docker Hub and its CDN endpoints,
+  OCI registries (ghcr.io, gcr.io, mcr.microsoft.com, quay.io,
+  public.ecr.aws, registry.k8s.io), DHI base images, and the
+  GitHub Copilot / VS Code hosts. The domains of the
+  default-code-and-containers rule of the sbx balanced policy,
+  carried verbatim.
+kind: mixin
+provides:
+  - network-allow-code-and-containers@1.0.0
+
+capabilities:
+  # Runtime-only by design: these are endpoints the agent reaches in steady
+  # state. The entries are the default-code-and-containers resources from the balanced policy,
+  # unchanged — exact hosts and wildcards alike; entries containing "*" are
+  # quoted so YAML reads them as strings. Kit allow lists union per phase
+  # and deny wins over every allow, so this composes with default-deny kits.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Git forges
+          - github.com:443
+          - "**.github.com:443"
+          - "**.githubusercontent.com:443"
+          - gitlab.com:443
+          - "**.gitlab.com:443"
+          - bitbucket.org:443
+          - sourceforge.net:443
+          - launchpad.net:443
+          - ppa.launchpad.net:443
+          # Docker Hub and its CDN backends
+          - docker.io:443
+          - "**.docker.io:443"
+          - docker.com:443
+          - "**.docker.com:443"
+          - production.cloudflare.docker.com:443
+          - "**.production.cloudflare.docker.com:443"
+          - production.cloudfront.docker.com:443
+          - "**.production.cloudfront.docker.com:443"
+          - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443
+          # DHI (sandbox base image registry). The reference names it on
+          # both ports; kit allow-list membership ignores port suffixes,
+          # so the two entries collapse to one host grant.
+          - dhi.io:443
+          - dhi.io:80
+          # OCI registries
+          - ghcr.io:443
+          - gcr.io:443
+          - "**.gcr.io:443"
+          - mcr.microsoft.com:443
+          - "**.data.mcr.microsoft.com:443"
+          - quay.io:443
+          - registry.k8s.io:443
+          - k8s.io:443
+          - public.ecr.aws:443
+          # CloudFront bucket for container/Kubernetes release artifacts
+          - d2glxqk2uabbnd.cloudfront.net:443
+          # GitHub Copilot and VS Code
+          - "**.githubcopilot.com:443"
+          - code.visualstudio.com:443
+          - vscode.dev:443
+          - vscode.download.prss.microsoft.com:443

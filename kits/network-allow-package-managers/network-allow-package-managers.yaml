@@ -1,0 +1,101 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: Network allow — package managers
+description: >-
+  Egress allow-list for language package registries and
+  toolchain installers: npm/yarn/Node.js, bun, PyPI/uv, Rust
+  crates/rustup, Go modules, Maven/Gradle, Packagist, RubyGems,
+  NuGet, pub.dev, Hex, CPAN, Haskell, Swift, CocoaPods, Zig,
+  Apache/Eclipse mirrors, and Sigstore. The domains of the
+  default-package-managers rule of the sbx balanced policy,
+  carried verbatim.
+kind: mixin
+provides:
+  - network-allow-package-managers@1.0.0
+
+capabilities:
+  # Runtime-only by design: these are endpoints the agent reaches in steady
+  # state. The entries are the default-package-managers resources from the balanced policy,
+  # unchanged — exact hosts and wildcards alike; entries containing "*" are
+  # quoted so YAML reads them as strings. Kit allow lists union per phase
+  # and deny wins over every allow, so this composes with default-deny kits.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Node.js: npm, yarn, node distro mirrors
+          - registry.npmjs.org:443
+          - npmjs.com:443
+          - npmjs.org:443
+          - npm.duckdb.org:443
+          - yarnpkg.com:443
+          - "**.yarnpkg.com:443"
+          - nodejs.org:443
+          - deb.nodesource.com:443
+          # Bun
+          - bun.sh:443
+          - "**.bun.sh:443"
+          # Python: PyPI, pip/pypa bootstrappers, uv (astral.sh)
+          - pypi.org:443
+          - pypi.python.org:443
+          - files.pythonhosted.org:443
+          - pythonhosted.org:443
+          - pypa.io:443
+          - bootstrap.pypa.io:443
+          - astral.sh:443
+          # Rust: crates.io and rustup
+          - crates.io:443
+          - index.crates.io:443
+          - static.crates.io:443
+          - rustup.rs:443
+          - sh.rustup.rs:443
+          - static.rust-lang.org:443
+          # Go: module proxy and docs
+          - golang.org:443
+          - goproxy.io:443
+          - proxy.golang.org:443
+          - sum.golang.org:443
+          - pkg.go.dev:443
+          # JVM: Maven Central, Gradle, Spring, Java
+          - maven.org:443
+          - repo.maven.apache.org:443
+          - gradle.org:443
+          - "**.gradle.org:443"
+          - spring.io:443
+          - java.com:443
+          - java.net:443
+          # PHP: Packagist/Composer
+          - packagist.org:443
+          - "**.packagist.org:443"
+          - packagist.com:443
+          # Ruby
+          - rubygems.org:443
+          - ruby-lang.org:443
+          - rubyonrails.org:443
+          - rvm.io:443
+          # .NET
+          - nuget.org:443
+          - dot.net:443
+          - dotnet.microsoft.com:443
+          # Dart/Flutter
+          - pub.dev:443
+          # Erlang/Elixir
+          - hex.pm:443
+          # Perl
+          - cpan.org:443
+          - metacpan.org:443
+          # Haskell
+          - haskell.org:443
+          # Swift
+          - swift.org:443
+          # CocoaPods
+          - cocoapods.org:443
+          # Zig
+          - ziglang.org:443
+          # Apache and Eclipse project mirrors
+          - apache.org:443
+          - eclipse.org:443
+          # Sigstore TUF root
+          - tuf-repo-cdn.sigstore.dev:443
