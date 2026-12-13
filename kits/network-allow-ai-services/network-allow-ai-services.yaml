@@ -1,0 +1,59 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: Network allow — AI services
+description: >-
+  Egress allow-list for AI coding-assistant services: the domains of the
+  default-ai-services rule of the sbx balanced policy (Anthropic/Claude,
+  OpenAI/ChatGPT, Cursor, Gemini, Perplexity, Factory, and the WorkOS
+  auth endpoint they sign in through). Host-only gating, so it composes
+  with any kit; the resources are carried verbatim so the grant matches
+  the balanced policy entry exactly.
+kind: mixin
+provides:
+  - network-allow-ai-services@1.0.0
+
+capabilities:
+  # Runtime-only by design: these are endpoints the agent calls in steady
+  # state, not build-time dependencies, so no install-phase grants. The
+  # entries are the default-ai-services resources from the balanced
+  # policy, unchanged — exact hosts and multi-label "**." wildcards alike.
+  # Port suffixes are ignored for allow-list membership, and the deny
+  # default needs no entry here: kit policies union their allow lists and
+  # deny wins over every allow.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Anthropic / Claude
+          - api.anthropic.com:443
+          - statsig.anthropic.com:443
+          - platform.claude.com:443
+          - mcp-proxy.anthropic.com:443
+          - downloads.claude.ai:443
+          - claude.com:443
+          - bridge.claudeusercontent.com:443
+          # OpenAI / ChatGPT
+          - "**.openai.com:443"
+          - chatgpt.com:443
+          - "**.chatgpt.com:443"
+          - "**.oaistatic.com:443"
+          - "**.oaiusercontent.com:443"
+          - cdn.openaimerge.com:443
+          # Cursor
+          - cursor.com:443
+          - "**.cursor.sh:443"
+          # Google Gemini
+          - gemini.google.com:443
+          - generativelanguage.googleapis.com:443
+          - play.googleapis.com:443
+          # Perplexity
+          - api.perplexity.ai:443
+          # OpenCode / model catalog
+          - models.dev:443
+          # Factory (Droid)
+          - factory.ai:443
+          - "**.factory.ai:443"
+          # WorkOS — auth for the AI tools above
+          - api.workos.com:443
