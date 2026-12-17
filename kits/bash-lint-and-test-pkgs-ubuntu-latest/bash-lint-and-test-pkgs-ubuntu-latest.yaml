@@ -9,7 +9,8 @@ description: >-
   ubuntu-latest runner image reports, to any docker sandbox workload kit
   image as a distro-agnostic overlay: shellcheck's static binary from
   koalaman/shellcheck and the bats tree from the official bats/bats image,
-  plus the bats helper libraries. Needs only bash from the base.
+  plus the bats helper libraries. Needs only bash from the base. Compose
+  this kit or bash-lint-and-test-pkgs, never both.
 kind: mixin
 licenses: [GPL-3.0-only, MIT]
 version: "1.0.0"
@@ -25,14 +26,15 @@ provides:
   # Dockerfile. When you bump a tag, manually or with Renovate, update
   # the tag and its provide in the same change, and keep both equal to the
   # ubuntu-latest runner image's versions.
-  #
-  # The names carry the -ubuntu-latest suffix on purpose: one provide name
-  # has one provider (SPEC-v3 5.3), so stating plain `shellcheck` or
-  # `bats` here would make this kit and bash-lint-and-test-pkgs refuse to
-  # compose. Use the plain names from the other kit when you want the
-  # newest pinned pair instead of runner parity.
-  - shellcheck-ubuntu-latest@0.11.0
-  - bats-ubuntu-latest@1.13.0
+  - shellcheck@0.11.0
+  - bats@1.13.0
+
+# One kit of the pair per sandbox: the two kits install the same two
+# commands to the same paths, so only one overlay can own them. The name
+# below is the other kit's own provide. `conflicts` MUST stay literal
+# (SPEC-v3 §5): it is what the resolver judges, so no arg reference.
+conflicts:
+  - bash-lint-and-test-pkgs
 
 # No requires: the overlay ships both tools. The base needs nothing
 # beyond the platform floor (bash >= 3.2, which §12 guarantees). An
@@ -51,8 +53,8 @@ capabilities:
         # Bash lint and test
 
         This sandbox has `shellcheck` 0.11.0 and `bats` 1.13.0 in PATH.
-        These are the versions the GitHub Actions `ubuntu-latest` runner image
-        reports, so a suite that passes here matches CI.
+        These are the versions the GitHub Actions `ubuntu-latest` runner
+        image reports, so a suite that passes here matches CI.
 
         ## Lint shell scripts
 
